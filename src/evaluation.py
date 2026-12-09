@@ -1,19 +1,13 @@
-"""Measuring how well the system transcribes.
+"""Scoring the transcription, at two levels.
 
-Two kinds of question are asked separately, because they fail for
-different reasons.
+    Classification   onsets come from the annotations, so detection error
+                     is excluded and only the drum naming is measured.
 
-    Classification   given that a hit occurred here, was the right drum
-                     identified? Onsets come from the annotations, so
-                     detection errors are excluded.
+    Event level      the system runs on its own; a prediction counts only
+                     if it lands close enough in time and names the right
+                     drum.
 
-    Event level      running on its own, did the system find the hits at
-                     all, and label them correctly? A prediction counts
-                     only if it lands close enough in time and names the
-                     right drum.
-
-Separating them keeps a weak detector from being mistaken for a weak
-classifier, and the other way round.
+Kept separate so a weak detector is not mistaken for a weak classifier.
 """
 
 from __future__ import annotations
@@ -28,24 +22,16 @@ from sklearn.metrics import (
 
 from .loading import LABELS
 
-# Timing tolerances, in milliseconds, at which event-level results are
-# reported. 50 ms is the long-standing convention in onset detection
-# research, which makes the headline figure comparable with published
-# work. The tighter values show how precise the timing really is: a
-# score that holds up at 10 ms is placing hits almost exactly.
+# 50 ms is the convention in onset-detection research, so the headline
+# figure is comparable with published work; the tighter values show how
+# precise the timing really is.
 TOLERANCES_MS = [50, 25, 10]
 
 
-# --------------------------------------------------------------------------
 # Classification scoring
-# --------------------------------------------------------------------------
-
 
 def score_classification(y_true, y_pred, multilabel=False):
-    """Per-drum precision, recall and F1, plus the macro average.
-
-    Returns a dict keyed by drum name with an added "macro_f1" entry.
-    """
+    """Per-drum precision, recall and F1, plus "macro_f1". COURSEWORK (HW3)."""
     report = classification_report(
         y_true,
         y_pred,
@@ -65,19 +51,12 @@ def score_classification(y_true, y_pred, multilabel=False):
                 "support": report[label]["support"],
             }
 
-    scores["macro_f1"] = f1_score(
-        y_true, y_pred, average="macro", zero_division=0
-    )
+    scores["macro_f1"] = f1_score(y_true, y_pred, average="macro", zero_division=0)
     return scores
 
 
 def confusion(y_true, y_pred, multilabel=False):
-    """Which drums get mistaken for which.
-
-    Single-label returns one matrix whose rows are true drums and
-    columns predicted ones. Multi-label returns one two-by-two matrix
-    per drum, since each is decided independently.
-    """
+    """One matrix (true rows, predicted columns), or one 2x2 per drum."""
     if multilabel:
         return multilabel_confusion_matrix(y_true, y_pred)
     return confusion_matrix(y_true, y_pred, labels=LABELS)
@@ -95,12 +74,7 @@ def format_confusion(matrix):
 
 
 def cooccurrence_breakdown(y_true, y_pred):
-    """How simultaneous hits are handled, under multi-label targets.
-
-    Restricted to windows whose true target names more than one drum,
-    and reports how often both, one, or neither were recovered. This is
-    the question the multi-label formulation exists to answer.
-    """
+    """On windows holding more than one drum, how many were recovered."""
     y_true = np.asarray(y_true)
     y_pred = np.asarray(y_pred)
 
@@ -122,17 +96,10 @@ def cooccurrence_breakdown(y_true, y_pred):
     }
 
 
-# --------------------------------------------------------------------------
 # Event-level scoring
-# --------------------------------------------------------------------------
-
 
 def match_events(predicted, actual, tolerance_ms):
-    """Pair predicted events with annotated ones by time.
-
-    Both arguments are lists of (time_seconds, label). Pairing is
-    nearest-first and strictly one to one, so a single prediction can
-    never satisfy two annotations.
+    """Pair (time, label) events by time, nearest first and one to one.
 
     Returns (pairs, unmatched_predicted, unmatched_actual).
     """
@@ -162,11 +129,10 @@ def match_events(predicted, actual, tolerance_ms):
 
 
 def score_events(predicted, actual, tolerance_ms):
-    """Per-drum precision, recall and F1 at one timing tolerance.
+    """Per-drum precision, recall and F1 at one tolerance.
 
-    Credit is counted per instrument rather than per event, so a matched
-    pair naming the right time but the wrong drum produces one false
-    positive and one false negative instead of a single opaque error.
+    Credit counts per instrument, so a pair at the right time naming the
+    wrong drum is one false positive and one false negative.
     """
     pairs, extra, missing = match_events(predicted, actual, tolerance_ms)
 
@@ -207,19 +173,11 @@ def score_events(predicted, actual, tolerance_ms):
 
 
 def score_events_all_tolerances(predicted, actual):
-    """Event-level scores at every tolerance in TOLERANCES_MS.
-
-    A score that falls away sharply as the tolerance tightens means the
-    right drums are being named at slightly wrong moments, which points
-    at onset detection rather than at classification.
-    """
+    """Event-level scores at every tolerance in TOLERANCES_MS."""
     return {ms: score_events(predicted, actual, ms) for ms in TOLERANCES_MS}
 
 
-# --------------------------------------------------------------------------
 # Reporting
-# --------------------------------------------------------------------------
-
 
 def format_scores(scores, title=""):
     """Render a score dict as an aligned table."""
@@ -242,7 +200,7 @@ def format_scores(scores, title=""):
 
 
 def _as_set(label):
-    """Normalise a single label or an indicator vector to a set of names."""
+    """Normalise a label, a set, or an indicator vector to a set of names."""
     if isinstance(label, str):
         return {label}
     if isinstance(label, (set, frozenset)):

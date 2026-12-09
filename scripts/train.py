@@ -11,12 +11,19 @@ which are harder because drums overlap there.
     python scripts/train.py --quick            (small subset, for a fast check)
 
 The chosen model is written to models/backbeat.joblib for use by
-scripts/transcribe.py.
+scripts/transcribe.py, and a record of the run to outputs/, which
+scripts/make_figures.py turns into the report's result figures.
+
+COURSEWORK: the overall shape of this script — build a table, compare
+several models by cross-validation, fit the winner, evaluate on held-out
+data — follows the end-to-end project in Geron chapter 2, which is the
+workflow used in HW1.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import warnings
 import time
@@ -43,16 +50,10 @@ def main(args):
         mix_files = mix_files[: max(4, args.quick // 8)]
 
     if args.held_out_kits:
-        # The isolated recordings and the mix loop of one kit are the
-        # same drums. Training on every kit and testing on every loop
-        # measures kit-adapted transcription, not generalisation, so
-        # this option reserves whole kits for the test side.
+        # A kit's isolated recordings and its mix loop are the same drums,
+        # so whole kits are reserved for the test side.
         kits = sorted({splits.kit_id(p) for p in mix_files})
-        rng = np.random.default_rng(42)
-        held = set(
-            rng.choice(kits, size=max(1, int(round(0.25 * len(kits)))),
-                       replace=False).tolist()
-        )
+        held = splits.held_out_kits(kits)
         train_files = [p for p in train_files if splits.kit_id(p) not in held]
         mix_files = [p for p in mix_files if splits.kit_id(p) in held]
         print(f"holding out {len(held)} of {len(kits)} kits for testing")
@@ -142,6 +143,34 @@ def main(args):
             evaluation.confusion(y_test, predictions)
         ))
 
+    record = {
+        "label": args.label or _default_label(args),
+        "representation": args.representation,
+        "multilabel": args.multilabel,
+        "held_out_kits": args.held_out_kits,
+        "synthesize": args.synthesize,
+        "best_model": best_name,
+        "cv": {name: list(value) for name, value in results.items()},
+        "scores": _plain(scores),
+        "n_train": int(X_train.shape[0]),
+        "n_test": int(X_test.shape[0]),
+        "n_features": int(X_train.shape[1]),
+    }
+
+    if args.multilabel:
+        record["cooccurrence"] = evaluation.cooccurrence_breakdown(y_test, predictions)
+    else:
+        record["confusion"] = evaluation.confusion(y_test, predictions).tolist()
+
+    if args.manual_stacking and not args.multilabel:
+        print()
+        print("=" * 62)
+        print("MANUAL STACKING (the by-hand construction from HW3)")
+        print("=" * 62)
+        manual = _manual_stacking(X_train, y_train_cv, X_test, y_test, use_pca)
+        print(evaluation.format_scores(manual))
+        record["manual_stacking"] = _plain(manual)
+
     if args.keras:
         print()
         print("=" * 62)
@@ -157,6 +186,7 @@ def main(args):
             y_test, keras_pred, multilabel=args.multilabel
         )
         print(evaluation.format_scores(keras_scores))
+        record["keras"] = _plain(keras_scores)
 
     out_dir = Path(args.out).parent
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -171,10 +201,59 @@ def main(args):
         args.out,
     )
 
+    results_dir = Path(args.results)
+    results_dir.mkdir(parents=True, exist_ok=True)
+    results_path = results_dir / f"{record['label']}.json"
+    results_path.write_text(json.dumps(record, indent=2))
+
     print()
     print(f"saved {best_name} to {args.out}")
+    print(f"saved run record to {results_path}")
     print(f"elapsed {time.time() - started:.0f}s")
     return 0
+
+
+def _default_label(args):
+    """A short name for this configuration, used as the record's filename."""
+    parts = [args.representation]
+    parts.append("multilabel" if args.multilabel else "singlelabel")
+    if args.synthesize > 0:
+        parts.append("synth")
+    if args.held_out_kits:
+        parts.append("heldout")
+    return "-".join(parts)
+
+
+def _plain(scores):
+    """Make a score dict JSON-serialisable."""
+    out = {}
+    for key, value in scores.items():
+        out[key] = float(value) if not isinstance(value, dict) else {
+            k: float(v) for k, v in value.items()
+        }
+    return out
+
+
+def _manual_stacking(X_train, y_train, X_test, y_test, use_pca):
+    """Build blender inputs by hand, then fit the blender. COURSEWORK (HW3)."""
+    from sklearn.ensemble import RandomForestClassifier
+
+    blender_train = models.manual_stacking_features(X_train, y_train)
+
+    fitted = []
+    for _, estimator in models.base_estimators():
+        pipeline = models.build_pipeline(estimator, use_pca=use_pca)
+        pipeline.fit(X_train, y_train)
+        fitted.append(pipeline)
+
+    blender_test = np.hstack([p.predict_proba(X_test) for p in fitted])
+
+    blender = RandomForestClassifier(
+        n_estimators=200, random_state=models.RANDOM_STATE, n_jobs=-1
+    )
+    blender.fit(blender_train, y_train)
+
+    return evaluation.score_classification(y_test, blender.predict(blender_test))
 
 
 if __name__ == "__main__":
@@ -197,5 +276,12 @@ if __name__ == "__main__":
     parser.add_argument("--folds", type=int, default=5)
     parser.add_argument("--quick", type=int, default=0,
                         help="use only the first N training files")
+    parser.add_argument("--manual-stacking", action="store_true",
+                        help="also run the by-hand blender construction "
+                             "from HW3 (single-label only)")
+    parser.add_argument("--label", default="",
+                        help="name for this run's record in outputs/")
+    parser.add_argument("--results", default="outputs",
+                        help="where to write the run record")
     parser.add_argument("--out", default="models/backbeat.joblib")
     sys.exit(main(parser.parse_args()))

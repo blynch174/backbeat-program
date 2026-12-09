@@ -1,20 +1,12 @@
-"""Converting drum hits into feature vectors.
+"""Turning drum hits into feature vectors.
 
-Each detected or annotated onset becomes one training row. A short
-window is cut from the waveform at the onset and described in one of
-two ways:
+Each onset becomes one row. A 100 ms window is cut at the onset and
+described one of two ways:
 
-    Representation A  a small set of hand-designed scalar descriptors
-                      (spectral shape, energy, MFCCs)
+    "summary"      31 hand-designed scalars (spectral shape, energy, MFCCs)
+    "spectrogram"  a flattened mel spectrogram, reduced by PCA in the pipeline
 
-    Representation B  a mel spectrogram flattened into a long vector,
-                      reduced by PCA inside the model pipeline
-
-A is interpretable and compact; B is high-dimensional and lets the model
-find its own structure. The two are compared directly in the results.
-
-A window is 100 ms, long enough to capture a drum's attack and early
-decay without running into the next stroke at ordinary tempos.
+The two are compared directly in the results.
 """
 
 from __future__ import annotations
@@ -25,66 +17,37 @@ import numpy as np
 from . import loading
 from .loading import LABELS
 
-# Length of the audio window cut at each onset.
-WINDOW_MS = 100
-
-# Two hits closer together than this are treated as one simultaneous
-# event rather than two separate strokes. The MDB Drums annotators used
-# 50 ms for the same purpose; 20 ms is deliberately stricter so that
-# fast but genuinely separate strokes are not merged.
-SIMULTANEITY_MS = 20
-
-# Mel bands used by the spectrogram representation.
+WINDOW_MS = 100       # window cut at each onset
+SIMULTANEITY_MS = 20  # hits closer than this count as one event
 N_MELS = 64
-
-# Number of MFCCs retained by the hand-designed representation.
 N_MFCC = 13
 
 
-# --------------------------------------------------------------------------
 # Windowing
-# --------------------------------------------------------------------------
-
 
 def extract_window(samples, sample_rate, onset_time, window_ms=WINDOW_MS):
-    """Cut a fixed-length window beginning at an onset.
-
-    Windows near the end of a file are zero-padded so that every row of
-    the feature table has identical length.
-    """
-    start = int(round(onset_time * sample_rate))
+    """Cut a fixed-length window at an onset, zero-padded at the end of a file."""
+    start = max(0, int(round(onset_time * sample_rate)))
     length = int(round(window_ms / 1000 * sample_rate))
 
-    start = max(0, start)
     window = samples[start : start + length]
-
     if len(window) < length:
         window = np.pad(window, (0, length - len(window)))
 
     return window
 
 
-# --------------------------------------------------------------------------
 # Labels
-# --------------------------------------------------------------------------
-
 
 def window_label(onset_time, hits):
-    """Single-label target: the instrument nearest this onset.
-
-    Lossy where two drums are struck together, since only one survives.
-    """
+    """Single-label target: the instrument nearest this onset."""
     if not hits:
         return None
     return min(hits, key=lambda h: abs(h[0] - onset_time))[1]
 
 
 def window_multilabel(onset_time, hits, tolerance_ms=SIMULTANEITY_MS):
-    """Multi-label target: every instrument struck at this onset.
-
-    Returns a three-element indicator vector ordered as LABELS, so a
-    kick and hi-hat played together give [1, 0, 1].
-    """
+    """Multi-label target ordered as LABELS, e.g. kick + hi-hat -> [1, 0, 1]."""
     tolerance = tolerance_ms / 1000
     vector = np.zeros(len(LABELS), dtype=int)
 
@@ -101,11 +64,7 @@ def window_multilabel(onset_time, hits, tolerance_ms=SIMULTANEITY_MS):
 
 
 def isolated_hits(hits, tolerance_ms=SIMULTANEITY_MS):
-    """Keep only hits with no neighbour inside the simultaneity window.
-
-    Used by the single-label path, where a window containing two drums
-    cannot be represented honestly.
-    """
+    """Keep only hits with no neighbour inside the simultaneity window."""
     tolerance = tolerance_ms / 1000
     times = [t for t, _ in hits]
     kept = []
@@ -128,15 +87,10 @@ def simultaneity_rate(hits, tolerance_ms=SIMULTANEITY_MS):
 
 
 def group_events(hits, tolerance_ms=SIMULTANEITY_MS):
-    """Collapse hits struck together into one musical event.
+    """Collapse hits struck together into (time, labels) events.
 
-    The annotations list a simultaneous kick and hi-hat as two entries a
-    few milliseconds apart. Taking one window per entry would describe
-    the same moment twice, with near-identical audio and identical
-    targets, which inflates every count that follows.
-
-    Returns a list of (time_seconds, labels) where time is the earliest
-    attack in the group and labels is the set of drums it contains.
+    Annotations list a simultaneous kick and hi-hat as two entries a few
+    milliseconds apart; one window per entry would double-count them.
     """
     if not hits:
         return []
@@ -156,9 +110,7 @@ def group_events(hits, tolerance_ms=SIMULTANEITY_MS):
     return events
 
 
-# --------------------------------------------------------------------------
 # Representation A: hand-designed descriptors
-# --------------------------------------------------------------------------
 
 FEATURE_NAMES = (
     ["spectral_centroid", "spectral_rolloff", "spectral_bandwidth",
@@ -169,16 +121,7 @@ FEATURE_NAMES = (
 
 
 def summary_features(window, sample_rate, n_mfcc=N_MFCC):
-    """Describe one hit with a short vector of acoustic statistics.
-
-    Spectral centroid separates low drums from high ones: a kick sits
-    far lower than a hi-hat. Rolloff and bandwidth describe how energy
-    is spread, zero-crossing rate responds to noisiness, and RMS gives
-    loudness. The MFCCs summarise overall timbre.
-
-    Column order matches FEATURE_NAMES, so a fitted model's feature
-    importances can be read back by name.
-    """
+    """Describe one hit as 31 scalars, in FEATURE_NAMES order."""
     spec = np.abs(librosa.stft(window, n_fft=512, hop_length=128))
 
     centroid = librosa.feature.spectral_centroid(S=spec, sr=sample_rate)
@@ -207,18 +150,10 @@ def summary_features(window, sample_rate, n_mfcc=N_MFCC):
     )
 
 
-# --------------------------------------------------------------------------
 # Representation B: mel spectrogram
-# --------------------------------------------------------------------------
-
 
 def mel_spectrogram(window, sample_rate, n_mels=N_MELS):
-    """Render one hit as a time-frequency image in decibels.
-
-    Rows are mel-spaced frequency bands, columns are time frames. Drum
-    types produce visibly different patterns: a kick concentrates energy
-    in the lowest bands, a hi-hat spreads it across the highest.
-    """
+    """Render one hit as a mel spectrogram in decibels."""
     mel = librosa.feature.melspectrogram(
         y=window, sr=sample_rate, n_fft=512, hop_length=128, n_mels=n_mels
     )
@@ -226,19 +161,11 @@ def mel_spectrogram(window, sample_rate, n_mels=N_MELS):
 
 
 def spectrogram_vector(window, sample_rate, n_mels=N_MELS):
-    """Flatten a mel spectrogram into a single feature vector.
-
-    Deliberately high-dimensional. PCA inside the model pipeline reduces
-    it, fitted separately on each cross-validation fold so that no test
-    data influences the transform.
-    """
+    """Flatten a mel spectrogram into one feature vector for PCA."""
     return mel_spectrogram(window, sample_rate, n_mels).flatten()
 
 
-# --------------------------------------------------------------------------
 # Building the feature table
-# --------------------------------------------------------------------------
-
 
 def featurize(window, sample_rate, representation="summary"):
     """Apply the chosen representation to a single window."""
@@ -250,14 +177,10 @@ def featurize(window, sample_rate, representation="summary"):
 
 
 def collect_windows(files, max_hits_per_file=None):
-    """Cut raw audio windows from isolated single-instrument recordings.
+    """Cut windows from isolated recordings, labelled by filename.
 
-    Onsets are detected within each file and the instrument comes from
-    the filename, so every window is a clean example of exactly one
-    drum. Raw audio is returned rather than features so that windows can
-    be summed into artificial mixtures before being described.
-
-    Returns (windows, labels, groups, sample_rate).
+    Returns raw audio rather than features, so windows can be summed into
+    mixtures first. Returns (windows, labels, groups, sample_rate).
     """
     from .onsets import detect_onsets
     from .splits import kit_id
@@ -286,20 +209,10 @@ def collect_windows(files, max_hits_per_file=None):
 def synthesize_mixtures(
     windows, labels, groups, sample_rate, ratio=1.0, max_overlap=2, seed=0
 ):
-    """Create artificial simultaneous hits by summing isolated windows.
+    """Sum isolated windows into artificial simultaneous hits.
 
-    A detector trained only on isolated drums has never encountered a
-    kick with a hi-hat layered over it, and in practice stays silent
-    when one arrives. IDMT ships perfectly separated tracks precisely so
-    that mixtures can be rebuilt from them, which supplies multi-label
-    training data with exact ground truth.
-
-    Components are drawn from the same drum kit so the result is
-    acoustically coherent and the row keeps a valid group. Each is
-    scaled by a random gain, since drummers do not strike every drum
-    equally hard.
-
-    Returns (mixed_windows, multilabel_targets, groups).
+    Components come from the same kit, at a random gain. Returns
+    (mixed_windows, multilabel_targets, groups).
     """
     rng = np.random.default_rng(seed)
 
@@ -311,16 +224,14 @@ def synthesize_mixtures(
     if not usable:
         return [], [], []
 
-    n_wanted = int(len(windows) * ratio)
     mixed, targets, mixed_groups = [], [], []
 
-    for _ in range(n_wanted):
+    for _ in range(int(len(windows) * ratio)):
         kit = usable[rng.integers(len(usable))]
         bank = by_kit[kit]
 
-        n_components = min(max_overlap, len(bank))
         chosen = rng.choice(
-            list(bank.keys()), size=n_components, replace=False
+            list(bank.keys()), size=min(max_overlap, len(bank)), replace=False
         )
 
         total = None
@@ -333,10 +244,8 @@ def synthesize_mixtures(
             total = component * gain if total is None else total + component * gain
             target[LABELS.index(label)] = 1
 
-        # A real recording cannot exceed its own headroom, so a summed
-        # pair is limited rather than left louder than anything in the
-        # genuine material. Without this the energy features alone would
-        # betray which rows are synthetic.
+        # Limit to headroom, or the energy features give away which rows
+        # are synthetic.
         peak = float(np.max(np.abs(total)))
         if peak > 1.0:
             total = total / peak * 0.99
@@ -355,21 +264,15 @@ def build_training_set(
     multilabel=False,
     synthesize=0.0,
 ):
-    """Build a feature table from isolated single-instrument recordings.
+    """Feature table from isolated recordings. Returns (X, y, groups).
 
-    With synthesize above zero, that many artificial mixtures are added
-    relative to the number of real windows, so the training distribution
-    contains overlapping hits rather than clean ones only. Synthesis
-    requires multi-label targets, since a mixture has no single answer.
-
-    Returns (X, y, groups).
+    synthesize is the ratio of artificial mixtures to add, and requires
+    multilabel targets.
     """
     windows, labels, groups, sample_rate = collect_windows(files, max_hits_per_file)
 
     if multilabel:
-        targets = [
-            window_multilabel(0.0, [(0.0, label)]) for label in labels
-        ]
+        targets = [window_multilabel(0.0, [(0.0, label)]) for label in labels]
     else:
         targets = list(labels)
 
@@ -395,18 +298,10 @@ def build_evaluation_set(
     exclude_simultaneous=False,
     annotation_dir=None,
 ):
-    """Build a feature table from annotated polyphonic drum loops.
+    """Feature table from annotated loops. Returns (X, y, groups).
 
-    Onsets come from the XML annotations rather than from detection, so
-    classifier performance can be measured independently of detection
-    error.
-
-    With multilabel set, each row's target is a three-element indicator
-    vector; otherwise it is a single label. exclude_simultaneous drops
-    windows containing more than one drum, which the single-label
-    formulation cannot represent.
-
-    Returns (X, y, groups).
+    Onsets come from the annotations, not from detection, so the
+    classifier is measured independently of detection error.
     """
     from .splits import kit_id
 
@@ -424,8 +319,7 @@ def build_evaluation_set(
         samples, sr = loading.load_audio(path)
 
         if multilabel:
-            # One window per musical event, so a simultaneous pair is
-            # described once rather than twice.
+            # One window per event, so a simultaneous pair is described once.
             for time, labels in group_events(all_hits):
                 if exclude_simultaneous and len(labels) > 1:
                     continue

@@ -42,11 +42,18 @@ src/
   splits.py       kit- and source-aware data splitting
   models.py       classifiers, ensembles, Keras network
   evaluation.py   classification and event-level scoring
+  notation.py     tempo estimation, quantisation, drum tab and MIDI
+  figures.py      shared plotting style — colour, type, spacing
+
+outputs/          one JSON record per training run, read by make_figures.py
 
 scripts/
   explore_data.py   dataset inventory and annotation statistics
   train.py          model comparison, evaluation, saves the chosen model
-  transcribe.py     transcribe a recording; optional MIDI output
+  transcribe.py     transcribe a recording; drum tab and MIDI output
+  pick_demo.py      rank loops by end-to-end score, for demonstrations
+  make_figures.py   generate the report's figures into figures/
+  cross_source.py   train on two recording sources, test on the third
   check_loading.py  sanity-check the loaders against one file
 ```
 
@@ -63,11 +70,20 @@ Download the dataset into `data/` — see `data/README.md` — then:
 ```bash
 python scripts/explore_data.py        # what is in the data
 
+# the configurations compared in the report; each writes a record to outputs/
+python scripts/train.py --held-out-kits
+python scripts/train.py --held-out-kits --representation spectrogram
+python scripts/train.py --held-out-kits --multilabel
+python scripts/train.py --held-out-kits --multilabel --synthesize 1.0
+
+python scripts/make_figures.py        # figures for the report
+python scripts/cross_source.py        # generalisation across sources
+
 # best configuration
 python scripts/train.py --held-out-kits --representation spectrogram \
                         --multilabel --synthesize 1.0
 
-python scripts/transcribe.py some.wav --midi out.mid
+python scripts/transcribe.py some.wav --notation --midi out.mid
 ```
 
 ## Dataset
@@ -127,7 +143,8 @@ training. Both drums recovered in 97% of simultaneous windows.
 | multi-label + synthesized mixtures | 0.866 | **0.907** |
 
 `docs/EXPERIMENTS.md` records what was tried, what worked, and what did
-not.
+not. `docs/PROVENANCE.md` maps which parts of the code come from course
+assignments and which were written for this project.
 
 ## Models
 
@@ -172,9 +189,9 @@ reports how often both are recovered.
 - **Drums only.** Transcribing a full song needs source separation
   first; [Demucs](https://github.com/facebookresearch/demucs) is the
   standard route.
-- **MIDI, not notation.** The output opens in MuseScore as a drum
-  track. Turning that into a readable chart needs tempo estimation and
-  quantisation to a beat grid.
+- **Notation is rhythm only.** `--notation` estimates tempo, snaps hits
+  to a sixteenth-note grid and prints readable drum tab, but assumes 4/4
+  and a steady tempo. Dynamics, ties and tempo changes are not handled.
 - **No playing technique.** Ghost notes, flams and open versus closed
   hi-hat are all collapsed into their parent instrument.
 
@@ -189,3 +206,4 @@ reports how often both are recovered.
   late-breaking demo, 2017.
 - McFee, B. et al. "librosa: Audio and music signal analysis in Python."
   SciPy, 2015.
+

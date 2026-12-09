@@ -23,7 +23,7 @@ warnings.filterwarnings("ignore")
 import joblib
 import numpy as np
 
-from src import evaluation, features, loading, onsets
+from src import evaluation, features, loading, notation, onsets
 
 # General MIDI percussion note numbers, so the output opens correctly
 # in notation software.
@@ -78,11 +78,7 @@ def print_transcription(events):
 
 
 def print_grid(events, resolution=0.125):
-    """Print a coarse grid showing where each drum falls over time.
-
-    Rows are instruments, columns are time steps. Intended as a quick
-    visual check rather than as notation.
-    """
+    """Print a coarse instrument-by-time grid, as a quick visual check."""
     if not events:
         return
 
@@ -136,12 +132,40 @@ def write_midi(events, path, tempo_bpm=120):
     midi.save(str(path))
 
 
+def print_notation(events, samples, sample_rate, tempo=None, subdivision=4):
+    """Estimate tempo, quantise to a grid, and print readable drum tab."""
+    result = notation.notate(events, samples, sample_rate, tempo, subdivision)
+
+    print()
+    print("=" * 48)
+    print("NOTATION")
+    print("=" * 48)
+    print(f"tempo          {result['tempo_bpm']:.1f} BPM"
+          f"{' (given)' if tempo else ' (estimated)'}")
+    print(f"grid           1/{subdivision * 4} notes")
+    print(f"grid fit       {result['error']['mean_ms']:.1f} ms mean, "
+          f"{result['error']['max_ms']:.1f} ms worst")
+
+    if result["error"]["mean_ms"] > 25:
+        print()
+        print("  Hits moved a long way to reach the grid. The tempo")
+        print("  estimate is probably wrong — try --tempo to set it.")
+
+    print()
+    if result["count"]:
+        print(result["count"])
+    print(result["tab"])
+
+    return result
+
+
 def main(args):
     bundle = joblib.load(args.model)
     print(f"model: {bundle['name']} ({bundle['representation']} features)")
     print(f"audio: {Path(args.audio).name}")
     print()
 
+    samples, sample_rate = loading.load_audio(args.audio)
     events = transcribe(args.audio, bundle)
     if not events:
         print("No drum hits detected.")
@@ -168,9 +192,16 @@ def main(args):
         for ms, scores in evaluation.score_events_all_tolerances(events, actual).items():
             print(evaluation.format_scores(scores, title=f"\ntolerance {ms} ms"))
 
-    if args.midi:
-        write_midi(events, args.midi)
-        print(f"\nwrote {args.midi}")
+    if args.notation or args.midi:
+        result = print_notation(
+            events, samples, sample_rate, args.tempo, args.subdivision
+        )
+        if args.midi:
+            notation.write_midi(
+                result["quantized"], args.midi, result["tempo_bpm"],
+                args.subdivision
+            )
+            print(f"\nwrote {args.midi} at {result['tempo_bpm']:.1f} BPM")
 
     return 0
 
@@ -179,7 +210,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("audio", help="path to a WAV file")
     parser.add_argument("--model", default="models/backbeat.joblib")
-    parser.add_argument("--midi", help="also write a MIDI file here")
+    parser.add_argument("--notation", action="store_true",
+                        help="estimate tempo and print readable drum tab")
+    parser.add_argument("--midi", help="write a quantised MIDI file here")
+    parser.add_argument("--tempo", type=float,
+                        help="set the tempo in BPM instead of estimating it")
+    parser.add_argument("--subdivision", type=int, default=4,
+                        help="grid positions per beat; 4 gives sixteenths")
     parser.add_argument("--compare", help="score against an XML annotation")
     parser.add_argument("--grid", action="store_true",
                         help="print a coarse time grid")

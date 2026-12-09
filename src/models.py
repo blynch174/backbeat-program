@@ -1,20 +1,15 @@
 """Classifiers that identify which drum produced a hit.
 
-The progression follows the ensemble methods in Geron, Hands-On Machine
-Learning, chapter 7, and the Keras workflow in Chollet, Deep Learning
-with Python, chapter 2:
+The progression follows Geron ch. 7 (ensembles) and Chollet ch. 2 (Keras):
 
-    1. three independent classifiers   random forest, MLP, support vector
-    2. hard voting                     majority of the three predictions
-    3. soft voting                     mean of the three probabilities
-    4. stacking                        a random forest blends the three
-    5. Keras network                   a small dense network on the same
-                                       PCA-reduced inputs
+    1. three classifiers   random forest, MLP, support vector
+    2. hard voting         majority of the three predictions
+    3. soft voting         mean of the three probabilities
+    4. stacking            a random forest blends the three
+    5. Keras network       a dense network on the same PCA-reduced inputs
 
-Every estimator is wrapped in a Pipeline so that standardisation and
-PCA are fitted inside each cross-validation fold. Fitting them once on
-the full table would let test data influence the transform and inflate
-every score that follows.
+Blocks marked COURSEWORK follow a homework assignment; docs/PROVENANCE.md
+lists them.
 """
 
 from __future__ import annotations
@@ -36,22 +31,16 @@ from sklearn.svm import SVC
 from .loading import LABELS
 
 RANDOM_STATE = 42
-
-# Proportion of variance PCA retains, following the dimensionality
-# reduction step used on Fashion-MNIST in the course assignments.
-PCA_VARIANCE = 0.95
+PCA_VARIANCE = 0.95  # COURSEWORK (HW4): the Fashion-MNIST threshold
 
 
-# --------------------------------------------------------------------------
 # Base estimators
-# --------------------------------------------------------------------------
-
 
 def base_estimators(multilabel=False):
     """The three classifiers compared individually and then combined.
 
-    Support vector machines produce no probabilities unless asked, and
-    soft voting needs them, so probability estimation is enabled here.
+    COURSEWORK (HW3). probability=True on the SVC because soft voting
+    needs probabilities.
     """
     return [
         (
@@ -76,16 +65,12 @@ def base_estimators(multilabel=False):
 
 
 def build_pipeline(classifier, use_pca=False, multilabel=False):
-    """Attach preprocessing to an estimator.
+    """Scaler, optional PCA, then the classifier, as one Pipeline.
 
-    Standardisation comes first because the descriptors live on very
-    different scales: spectral centroid is measured in thousands of
-    hertz while zero-crossing rate lies between zero and one.
-
-    Multi-label targets are handled by MultiOutputClassifier, which
-    fits one copy of the estimator per instrument. It wraps the whole
-    classifier, ensembles included, because voting and stacking accept
-    only single-column targets.
+    COURSEWORK (HW1, Geron ch. 2). Scaling first because the descriptors
+    live on very different ranges. MultiOutputClassifier wraps the whole
+    classifier, ensembles included, since voting and stacking take only
+    single-column targets.
     """
     steps = [("scaler", StandardScaler())]
 
@@ -99,13 +84,10 @@ def build_pipeline(classifier, use_pca=False, multilabel=False):
     return Pipeline(steps)
 
 
-# --------------------------------------------------------------------------
 # Individual models
-# --------------------------------------------------------------------------
-
 
 def random_forest(use_pca=False, multilabel=False):
-    """An ensemble of decision trees, used here as the reference model."""
+    """An ensemble of decision trees, the reference model here."""
     return build_pipeline(
         RandomForestClassifier(n_estimators=300, random_state=RANDOM_STATE, n_jobs=-1),
         use_pca,
@@ -114,7 +96,7 @@ def random_forest(use_pca=False, multilabel=False):
 
 
 def mlp(use_pca=False, multilabel=False):
-    """A fully connected neural network trained by scikit-learn."""
+    """A fully connected neural network from scikit-learn."""
     return build_pipeline(
         MLPClassifier(
             hidden_layer_sizes=(256, 128), max_iter=600, random_state=RANDOM_STATE
@@ -125,19 +107,16 @@ def mlp(use_pca=False, multilabel=False):
 
 
 def svc(use_pca=False, multilabel=False):
-    """A support vector machine with a radial basis function kernel."""
+    """A support vector machine with an RBF kernel."""
     return build_pipeline(
         SVC(probability=True, random_state=RANDOM_STATE), use_pca, multilabel
     )
 
 
-# --------------------------------------------------------------------------
 # Ensembles
-# --------------------------------------------------------------------------
-
 
 def hard_voting(use_pca=False, multilabel=False):
-    """Predict the class that most of the three classifiers choose."""
+    """Predict the class most of the three classifiers choose. COURSEWORK (HW3)."""
     return build_pipeline(
         VotingClassifier(estimators=base_estimators(), voting="hard"),
         use_pca,
@@ -146,11 +125,7 @@ def hard_voting(use_pca=False, multilabel=False):
 
 
 def soft_voting(use_pca=False, multilabel=False):
-    """Average the three classifiers' probabilities and take the largest.
-
-    Usually beats hard voting because a confident classifier outweighs
-    two uncertain ones instead of being outvoted by them.
-    """
+    """Average the three classifiers' probabilities. COURSEWORK (HW3)."""
     return build_pipeline(
         VotingClassifier(estimators=base_estimators(), voting="soft"),
         use_pca,
@@ -159,10 +134,9 @@ def soft_voting(use_pca=False, multilabel=False):
 
 
 def stacking(use_pca=False, multilabel=False, cv=3):
-    """Train a second-stage model on the first stage's predictions.
+    """Train a random forest on the three classifiers' predictions.
 
-    The blender learns which classifier to trust in which situation,
-    rather than weighting them equally as voting does.
+    COURSEWORK (HW3); the group-aware cv argument is an addition.
     """
     return build_pipeline(
         StackingClassifier(
@@ -178,12 +152,10 @@ def stacking(use_pca=False, multilabel=False, cv=3):
 
 
 def manual_stacking_features(X, y, cv=3):
-    """Produce blender training data by hand, as done in the coursework.
+    """Build blender inputs by hand: out-of-fold probabilities, hstacked.
 
-    Each base classifier predicts out-of-fold probabilities for every
-    row; those probabilities are concatenated into the feature matrix a
-    blender is then trained on. StackingClassifier does this internally,
-    and this function exposes the same construction explicitly.
+    COURSEWORK (HW3). Does explicitly what StackingClassifier does
+    internally; kept to show the two agree.
     """
     columns = []
 
@@ -197,19 +169,14 @@ def manual_stacking_features(X, y, cv=3):
     return np.hstack(columns)
 
 
-# --------------------------------------------------------------------------
 # Keras network
-# --------------------------------------------------------------------------
-
 
 def keras_network(input_dim, n_classes=len(LABELS), multilabel=False):
-    """A small dense network built with Keras.
+    """Two hidden ReLU layers and a task-dependent output layer.
 
-    Two hidden layers with rectified linear activations feed an output
-    layer whose form depends on the task. Single-label classification
-    uses softmax with categorical cross-entropy, since the classes are
-    mutually exclusive. Multi-label uses sigmoid with binary
-    cross-entropy, so each instrument is decided independently.
+    COURSEWORK (HW4, Chollet ch. 2). Softmax with categorical
+    cross-entropy for single-label, sigmoid with binary cross-entropy for
+    multi-label, where each drum is decided independently.
     """
     from tensorflow import keras
 
@@ -231,11 +198,7 @@ def keras_network(input_dim, n_classes=len(LABELS), multilabel=False):
 
 
 def fit_keras(X_train, y_train, X_valid=None, y_valid=None, epochs=30, multilabel=False):
-    """Standardise, reduce with PCA, and train the Keras network.
-
-    Returns (network, scaler, pca) so the same transforms can be applied
-    to held-out data later.
-    """
+    """Scale, PCA, then train. Returns (network, scaler, pca). COURSEWORK (HW4)."""
     from tensorflow import keras
 
     scaler = StandardScaler().fit(X_train)
@@ -265,9 +228,7 @@ def fit_keras(X_train, y_train, X_valid=None, y_valid=None, epochs=30, multilabe
             )
         validation = (prepare(X_valid), y_valid_prepared)
 
-    network = keras_network(
-        X_train_prepared.shape[1], multilabel=multilabel
-    )
+    network = keras_network(X_train_prepared.shape[1], multilabel=multilabel)
     network.fit(
         X_train_prepared,
         y_train_prepared,
@@ -289,10 +250,7 @@ def predict_keras(network, scaler, pca, X, multilabel=False, threshold=0.5):
     return np.asarray([LABELS[i] for i in probabilities.argmax(axis=1)])
 
 
-# --------------------------------------------------------------------------
 # Comparing models
-# --------------------------------------------------------------------------
-
 
 def all_models(use_pca=False, multilabel=False):
     """The scikit-learn models entered into the comparison, by name."""
@@ -307,21 +265,16 @@ def all_models(use_pca=False, multilabel=False):
 
 
 def compare_models(X, y, groups, use_pca=False, multilabel=False, n_folds=5):
-    """Cross-validate every model and collect macro F1 scores.
+    """Cross-validate every model. Returns {name: (mean, std)} of macro F1.
 
-    Macro F1 weights each drum equally, so a model that ignores the
-    rarest instrument cannot hide behind the others. Plain accuracy is
-    avoided: under multi-label targets scikit-learn scores it as exact
-    set agreement, which penalises two correct instruments out of three
-    as heavily as none.
-
-    Returns a dict of model name to (mean, standard deviation).
+    COURSEWORK (HW1, HW3); the group-aware splitter and macro F1 over
+    accuracy are additions. Macro F1 weights each drum equally, so a model
+    that ignores the rarest one cannot hide behind the others.
     """
     from .splits import cv_splitter, safe_n_folds
 
-    folds = safe_n_folds(groups, n_folds)
-    splitter = cv_splitter(folds)
-    scoring = "f1_macro" if not multilabel else "f1_samples"
+    splitter = cv_splitter(safe_n_folds(groups, n_folds))
+    scoring = "f1_samples" if multilabel else "f1_macro"
 
     results = {}
     for name, model in all_models(use_pca, multilabel).items():

@@ -1,6 +1,6 @@
 # Experiment log
 
-What was tried and why
+What was tried, what happened, and why. Newest findings are last.
 
 All figures use macro F1 unless stated. Evaluation is on the annotated
 polyphonic loops, which are harder than the isolated recordings the
@@ -35,8 +35,8 @@ together, and checked what onset detection recovers.
 | hits sharing their moment (within 20 ms) | **53.2%** |
 
 **Why it mattered:** the published description claims 104 loops and 608
-files; this release contains 95 and 560. So, reported figures come from the
-actual data and not the webpage.
+files; this release contains 95 and 560. Reported figures come from the
+data, not the webpage.
 
 The simultaneity figure set the direction for everything that followed.
 Over half of all hits overlap with another drum, and per-loop rates
@@ -55,7 +55,7 @@ across all 95 loops, mean timing error **4.5 ms**.
 **Why it worked, and why it stopped there:** precision is near perfect —
 about one false alarm every two files. Timing is accurate enough that
 event-level scores are identical at 50 ms, 25 ms and 10 ms tolerance,
-which most published work does not report (most only go to 50 ms).
+which most published work does not report.
 
 Recall did not improve with threshold tuning. Two drums struck together
 fall inside one analysis frame (~11.6 ms at 44.1 kHz) and are reported
@@ -101,8 +101,8 @@ hihat         437       383      3429
 
 That last point was the useful one. The features separate drums that do
 not overlap perfectly well; the errors are specifically contamination
-from a hi-hat sharing the window. The problem was not because of the 
-features. It was because of the output formulation. 
+from a hi-hat sharing the window. The problem was the output
+formulation, not the features.
 
 ---
 
@@ -132,6 +132,14 @@ inputs has little to learn and overfits the fold.
 
 Ensembles became useful later, once the training data contained genuine
 variety (see §7).
+
+**The by-hand version fared worse still.** Rebuilding the blender
+explicitly — out-of-fold `predict_proba` from each base model,
+concatenated into a new feature matrix, a random forest trained on
+that — scored **0.556** against 0.674 for the plain SVC. Same mechanism
+as `StackingClassifier`, same conclusion, and it confirms the result is
+about the data rather than about any one implementation. Run it with
+`scripts/train.py --manual-stacking`.
 
 ---
 
@@ -301,13 +309,43 @@ could exploit it.
 
 ---
 
+## 9. Cross-source generalisation
+
+**What:** hold out one of the three recording sources entirely, train on
+the other two, test on the held-out one. Run with the best
+configuration — multi-label, synthesized mixtures, soft voting.
+
+**Result:**
+
+| held out | what it is | train kits | test loops | macro F1 |
+|---|---|---|---|---|
+| RealDrum | acoustic kits | 81 | 14 | 0.698 |
+| WaveDrum | sample libraries | 25 | 70 | **0.888** |
+| TechnoDrum | synthesizers | 84 | 11 | 0.650 |
+
+**Why this is not what we expected:** holding out WaveDrum leaves the
+smallest training set by a wide margin — 25 kits against 81 and 84 —
+and still produces the highest score. Training volume is not what drives
+the difference here.
+
+The likelier explanation is that the sources differ in how hard they are
+to classify at all. Sample libraries are the same recorded hit replayed,
+so WaveDrum loops are internally consistent and a model trained on
+anything reasonable can label them. Acoustic kits vary stroke to stroke,
+and synthesizers can produce timbres unlike any acoustic drum; both make
+harder test sets regardless of what was trained on.
+
+**What it does not show:** with a split this unbalanced, transfer
+between sources and sheer data volume cannot be separated. The honest
+reading is that difficulty is a property of the test source, and that a
+balanced version of this experiment would need a dataset that is not
+75% one source.
+
+---
+
 ## Not yet run
 
-- **Cross-source generalisation** — train on two of RealDrum,
-  WaveDrum and TechnoDrum, test on the third. `splits.split_by_source`
-  is implemented but no script calls it. Note the imbalance: 70, 14 and
-  11 loops respectively.
-- **Manual stacking** — `models.manual_stacking_features` reproduces the
-  by-hand blender construction from the coursework; unused so far.
 - **MDB Drums** — drums inside real musical performances rather than
   isolated loops. Scoped to future work.
+- **Threshold sweep** on the multi-label detectors, to turn the current
+  recall-heavy operating point into a deliberate choice.

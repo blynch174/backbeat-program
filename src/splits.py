@@ -1,18 +1,13 @@
-"""Dividing the data so that results mean what they appear to mean.
+"""Train/test splitting, grouped by drum kit.
 
-Every file in IDMT-SMT-Drums belongs to a drum kit, identified by the
-part of its filename before the first '#':
+A kit is the part of a filename before the first '#', so
+WaveDrum02_51#KD#train.wav and WaveDrum02_51#MIX.wav are the same drums
+recorded twice. Splitting at file level would put both sides of that pair
+in train and test, letting the model recognise the kit instead of the
+drum, so every split here groups by kit.
 
-    WaveDrum02_51#KD#train.wav  ->  WaveDrum02_51
-    WaveDrum02_51#MIX.wav       ->  WaveDrum02_51
-
-Those two files are the same drums recorded two ways. Training on one
-and testing on the other would let the model recognise a kit it had
-already heard, so splits are made at kit level rather than file level.
-
-The dataset also spans three sound sources, which support a second and
-harder question: does a model trained on some kinds of drum recognise
-kinds it has never encountered?
+The three sound sources support a harder test: train on two, test on the
+third.
 
     RealDrum     acoustic kits recorded in a room
     WaveDrum     commercial drum sample libraries
@@ -25,20 +20,16 @@ import re
 from pathlib import Path
 
 import numpy as np
-from sklearn.model_selection import GroupKFold, GroupShuffleSplit
+from sklearn.model_selection import GroupKFold
 
 RANDOM_STATE = 42
-TEST_SIZE = 0.2
 N_FOLDS = 5
 
 SOURCES = ["RealDrum", "WaveDrum", "TechnoDrum"]
 
 
 def kit_id(path):
-    """Return the drum kit a file belongs to.
-
-    This is the grouping key for every split in this module.
-    """
+    """Drum kit a file belongs to: the filename up to the first '#'."""
     stem = Path(path).stem
     if "#" not in stem:
         raise ValueError(
@@ -49,63 +40,27 @@ def kit_id(path):
 
 
 def source_id(path):
-    """Return which of the three sound sources a file came from."""
-    kit = kit_id(path)
-    match = re.match(r"([A-Za-z]+)", kit)
+    """Which of SOURCES a file came from, or None."""
+    match = re.match(r"([A-Za-z]+)", kit_id(path))
     name = match.group(1) if match else ""
     return name if name in SOURCES else None
 
 
-def train_test_split_by_kit(X, y, groups, test_size=TEST_SIZE, random_state=RANDOM_STATE):
-    """Hold out whole drum kits for testing.
-
-    Returns (X_train, X_test, y_train, y_test, groups_train).
-    """
-    splitter = GroupShuffleSplit(
-        n_splits=1, test_size=test_size, random_state=random_state
-    )
-    train_idx, test_idx = next(splitter.split(X, y, groups=groups))
-
-    return (
-        X[train_idx],
-        X[test_idx],
-        y[train_idx],
-        y[test_idx],
-        groups[train_idx],
-    )
+def held_out_kits(kits, fraction=0.25, seed=RANDOM_STATE):
+    """Pick the kits reserved for evaluation. Shared by train.py and pick_demo.py."""
+    kits = sorted(set(kits))
+    rng = np.random.default_rng(seed)
+    n = max(1, int(round(fraction * len(kits))))
+    return set(rng.choice(kits, size=n, replace=False).tolist())
 
 
 def cv_splitter(n_folds=N_FOLDS):
-    """Cross-validation that keeps each kit inside a single fold.
-
-    Pass the result to cross_val_score together with groups=... so that
-    fold scores reflect performance on unseen kits.
-    """
+    """GroupKFold, so each kit stays inside one fold. Pass groups= when scoring."""
+    # GroupKFold rather than StratifiedKFold: stratification does not apply
+    # to multi-label targets.
     return GroupKFold(n_splits=n_folds)
 
 
 def safe_n_folds(groups, requested=N_FOLDS):
     """Clamp the fold count to the number of distinct kits available."""
     return max(2, min(requested, len(np.unique(groups))))
-
-
-def split_by_source(X, y, sources, held_out):
-    """Train on two sound sources and test on the third.
-
-    held_out is one of SOURCES. Returns
-    (X_train, X_test, y_train, y_test, groups_train_sources).
-    """
-    if held_out not in SOURCES:
-        raise ValueError(f"held_out must be one of {SOURCES}, got {held_out!r}")
-
-    sources = np.asarray(sources)
-    test_mask = sources == held_out
-    train_mask = ~test_mask
-
-    return (
-        X[train_mask],
-        X[test_mask],
-        y[train_mask],
-        y[test_mask],
-        sources[train_mask],
-    )

@@ -1,17 +1,11 @@
-"""Locating the moments at which a drum is struck.
+"""Onset detection: finding when a drum was struck.
 
-Onset detection is the first of the pipeline's two stages. It answers
-"when did something happen", leaving "what was it" to the classifier.
+Stage one of the pipeline. Drum hits are percussive, so detection looks
+for sharp rises in spectral energy.
 
-Drum hits are percussive: the signal jumps sharply at the strike and
-decays afterwards. Detection therefore looks for rapid increases in
-spectral energy, which librosa computes as an onset strength envelope.
-
-Simultaneous hits are a known limitation. A kick and a hi-hat played
-together are annotated a few milliseconds apart, but the analysis frame
-is roughly 11 ms wide at 44.1 kHz, so the pair is reported as a single
-onset. Detected counts are therefore expected to fall slightly below
-annotated counts even when detection is working correctly.
+Simultaneous hits set a ceiling on recall: a kick and a hi-hat played
+together fall inside one ~11.6 ms analysis frame and are reported as a
+single onset, so detected counts run below annotated counts.
 """
 
 from __future__ import annotations
@@ -19,18 +13,9 @@ from __future__ import annotations
 import librosa
 import numpy as np
 
-# Analysis frame advance, in samples. 512 at 44.1 kHz is about 11.6 ms.
-HOP_LENGTH = 512
-
-# Sensitivity of the peak picker. Higher values demand a stronger peak
-# and therefore detect fewer onsets. Recall is largely insensitive to
-# this setting on IDMT-SMT-Drums, because the ceiling is set by
-# simultaneous strokes being merged rather than by threshold choice.
-DELTA = 0.03
-
-# Minimum separation between detected onsets, in seconds. Drum strokes
-# closer together than this are treated as one event.
-MIN_SEPARATION_S = 0.02
+HOP_LENGTH = 512        # samples; ~11.6 ms at 44.1 kHz
+DELTA = 0.03            # peak-picker threshold; higher detects fewer onsets
+MIN_SEPARATION_S = 0.02  # onsets closer than this are merged
 
 
 def detect_onsets(
@@ -40,12 +25,7 @@ def detect_onsets(
     delta=DELTA,
     min_separation_s=MIN_SEPARATION_S,
 ):
-    """Return the times, in seconds, at which drum hits begin.
-
-    Peaks are picked from a percussive onset strength envelope and then
-    backtracked to the start of each transient, so the returned time
-    marks the attack rather than the energy peak.
-    """
+    """Return hit times in seconds, backtracked to the start of each attack."""
     envelope = librosa.onset.onset_strength(
         y=samples,
         sr=sample_rate,
@@ -66,29 +46,8 @@ def detect_onsets(
     return _enforce_separation(times, min_separation_s)
 
 
-def onset_strength(samples, sample_rate, hop_length=HOP_LENGTH):
-    """Return the onset strength envelope and its frame times.
-
-    Useful for plotting detection behaviour against the waveform when
-    diagnosing missed or spurious hits.
-    """
-    envelope = librosa.onset.onset_strength(
-        y=samples, sr=sample_rate, hop_length=hop_length, aggregate=np.median
-    )
-    times = librosa.frames_to_time(
-        np.arange(len(envelope)), sr=sample_rate, hop_length=hop_length
-    )
-    return envelope, times
-
-
 def detection_summary(detected, annotated, tolerance_s=0.05):
-    """Compare detected onsets against annotated ones, ignoring labels.
-
-    Reports how many annotated hits were found, how many detections had
-    no annotation nearby, and the mean absolute timing error of the
-    matched pairs. This measures the detector alone, with classifier
-    performance excluded.
-    """
+    """Score the detector alone, ignoring labels. Returns a dict of counts."""
     detected = np.asarray(sorted(detected), dtype=float)
     annotated_times = np.asarray(
         sorted(t for t, _ in annotated) if annotated and isinstance(annotated[0], tuple)
@@ -127,7 +86,7 @@ def detection_summary(detected, annotated, tolerance_s=0.05):
 
 
 def _enforce_separation(times, min_separation_s):
-    """Collapse detections that fall closer together than the minimum."""
+    """Drop detections closer together than min_separation_s."""
     if len(times) == 0:
         return np.asarray([], dtype=float)
 

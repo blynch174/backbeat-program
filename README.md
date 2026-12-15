@@ -9,7 +9,7 @@ to find for guitar, bass, keys and vocals, and hard to find for drums —
 what exists is often inaccurate or paid. This project builds the
 machine learning stage that a drum-charting tool would need.
 
-Scope is the three drums that carry almost every groove: kick, snare
+The scope for this is the three drums that make up the majority of drum grooves: kick, snare
 and hi-hat.
 
 ## How it works
@@ -194,6 +194,9 @@ reports how often both are recovered.
   and a steady tempo. Dynamics, ties and tempo changes are not handled.
 - **No playing technique.** Ghost notes, flams and open versus closed
   hi-hat are all collapsed into their parent instrument.
+
+## AI assistance
+- Audio processing with Python librosa, out-of-scope of the class
 
 ## References
 

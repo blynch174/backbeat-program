@@ -153,6 +153,35 @@ training. Both drums recovered in 97% of simultaneous windows.
 not. `docs/PROVENANCE.md` maps which parts of the code come from course
 assignments and which were written for this project.
 
+## Live monitor
+
+**[View the live demo](https://blynch174.github.io/backbeat-program/backbeat-monitor/)**
+
+`backbeat-monitor/` is a standalone dashboard that plays a drum recording
+back while showing what the model predicted for it: a scrolling waveform and
+spectrogram, per-drum detection channels, a drum kit that lights up on each
+predicted hit, a click-to-seek timeline, and a CSV export of the
+transcription.
+
+Inference runs before playback rather than live. An exporter script runs the
+trained model over the recording and writes the predictions to a data file,
+and the page synchronises them against the browser's audio clock. Nothing is
+retrained and no web server is needed.
+
+```bash
+cp your_recording.wav backbeat-monitor/recording.wav
+
+python backbeat-monitor/export_monitor.py \
+  --audio backbeat-monitor/recording.wav \
+  --model models/backbeat.joblib
+
+open backbeat-monitor/index.html
+```
+
+The evaluation figures shown on the page are the held-out scores from the
+best configuration. They describe the model, not the recording being played.
+`backbeat-monitor/README.md` has the full description and limitations.
+
 ## Models
 
 Following the ensemble methods in Géron, *Hands-On Machine Learning*

@@ -35,3 +35,11 @@ outputs/
 .DS_Store
 .vscode/
 .idea/
+
+# Backbeat visualization - local audio and generated data
+demo_audio/
+backbeat-monitor/*.wav
+backbeat-monitor/*.m4a
+backbeat-monitor/*.mp3
+backbeat-monitor/predictions.js
+backbeat-monitor/spectrogram.js
